@@ -360,6 +360,44 @@ dynamique ». Requiert Pulse Chat ≥ 0.112.0. Personnel (Tête-à-tête, fil di
 d'organisation (canal d'org) selon le canal de publication, sans champ dédié
 (rangement « Personnels » / « Organisation » de Travail : Pulse Chat ≥ 0.113.0).
 
+### Remettre un fichier à un connecteur sans le coffre (`pulse_connector_transit`)
+
+Outil du plugin (≥ 1.30.0). Remettre un fichier à SharePoint ou à un courriel
+passait par le coffre (`pulse_vault_write` puis `source: "vault:<chemin>"`).
+Pour un fichier de **mots de passe**, c'est exclu : le coffre est persistant,
+versionné et téléchargeable par tous les membres du canal. Le transit est un
+dépôt à usage unique, ni listé ni versionné, effacé par l'app après la remise
+réussie et au plus tard une heure après le dépôt.
+
+```
+pulse_connector_transit(local_path, name?)               # outil, toolset "pulse_chat"
+    -> POST /api/agent/connectors/transit-url           {channelSlug, name, size, contentType}
+       <- {url, reference: "transit:<32 hexa>/<nom>", contentType, expiresAfterSeconds}
+    -> PUT <url>                                         (lien S3 présigné, fichier local EN FLUX)
+```
+
+La `reference` se passe en `source` de `connector_files_write`
+(`action: "upload"`) ou dans `attachments` de `mail.draft`, `mail.send` et
+`calendar.write`.
+
+- **Le secret n'est jamais un argument** : seulement `local_path`. Hermes
+  envoie au fil Pulse un aperçu de chaque appel d'outil, début des arguments
+  compris ; un `content` y aurait affiché les mots de passe. (Pour un texte
+  sans secret, `files.write` accepte aussi `content` + `name` côté app.)
+- **Le PUT ne porte aucun en-tête de l'app** (ni Bearer, ni
+  `x-hermes-session`) : c'est un lien présigné du stockage objet. Taille et
+  `Content-Type` étant signés, le plugin renvoie exactement le `contentType`
+  rendu par l'app et la taille annoncée.
+- Exige une session **vérifiée** (`PULSE_CHAT_AGENT_TOKEN`) : sinon
+  `agent_credential_required`. Les refus de l'app (`transit_invalid_name`,
+  `transit_invalid_size`, `transit_too_large`, `transit_unavailable`,
+  `channel_archived`) sont lus dans `data.code` et rendus avec un conseil qui
+  n'envoie **jamais** le modèle vers le coffre.
+- Les fichiers de secrets de la passerelle elle-même (`.env`, `.ssh/`…)
+  restent refusés, comme pour `pulse_vault_write`.
+
+Requiert la route `transit-url` de Pulse Chat (sans elle : `not_found`).
+
 ### Récupérer un fichier du coffre sur le disque (`pulse_vault_read`)
 
 Outil du plugin (≥ 1.21.0). Le chemin inverse de `pulse_vault_write` : le MCP

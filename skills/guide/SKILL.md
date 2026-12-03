@@ -1,6 +1,6 @@
 ---
 name: guide
-description: Se servir de Pulse Chat depuis un agent Hermes — lire un canal (channels_list pour apprendre les slugs, channel_context pour le fil, channel_members pour qui est là, channel_artifact et le coffre), le plan de travail plan_* (dépendances comprises), écrire au coffre et publier un fichier (pulse_vault_write + pulse_publish_artifact du plugin, ou en secours channel_vault_upload_url + channel_artifact_publish du MCP), récupérer un fichier du coffre sur le disque (pulse_vault_read), les connecteurs délégués connector_* et proposer d'en connecter un (connector_propose), routine_deliver, le piège plan_* contre tasks_*, et quoi faire d'un refus (emitter_ambiguous, agent_credential_required, channel_not_served…). À charger dès qu'un canal Pulse Chat demande de retrouver ce qui s'est dit, d'agir sur un compte tiers, de tenir un plan de tâches, de déposer, récupérer ou montrer un fichier, ou de répondre à une routine.
+description: Se servir de Pulse Chat depuis un agent Hermes — lire un canal (channels_list pour apprendre les slugs, channel_context pour le fil, channel_members pour qui est là, channel_artifact et le coffre), le plan de travail plan_* (dépendances comprises), écrire au coffre et publier un fichier (pulse_vault_write + pulse_publish_artifact du plugin, ou en secours channel_vault_upload_url + channel_artifact_publish du MCP), récupérer un fichier du coffre sur le disque (pulse_vault_read), remettre à un connecteur un fichier de secrets sans passer par le coffre (pulse_connector_transit), les connecteurs délégués connector_* et proposer d'en connecter un (connector_propose), routine_deliver, le piège plan_* contre tasks_*, et quoi faire d'un refus (emitter_ambiguous, agent_credential_required, channel_not_served…). À charger dès qu'un canal Pulse Chat demande de retrouver ce qui s'est dit, d'agir sur un compte tiers, de tenir un plan de tâches, de déposer, récupérer ou montrer un fichier, ou de répondre à une routine.
 ---
 
 > Enregistré par le plugin sous le nom `pulse-chat:guide` (`register_skill`,
@@ -38,6 +38,7 @@ skill d'interface porte le catalogue et les exemples complets.
 | Lire le coffre-fort d'un canal | **outils MCP** `channel_vault_list`, `channel_vault_read` (texte, et métadonnées d'un binaire) |
 | Récupérer un fichier du coffre sur ton disque (ZIP, PDF, tableur, tout binaire) pour le traiter | **outil du plugin** `pulse_vault_read` (`path`, `local_path` facultatif) — rend le chemin local et le SHA-256, jamais les octets |
 | Écrire un fichier au coffre-fort (PDF, tableur, image, vidéo, texte…) | **outil du plugin** `pulse_vault_write` (`path` + `local_path`, ou `content` pour un texte). En secours, si cet outil n'est pas dans ta liste : **outils MCP** `channel_vault_write` (petit fichier) ou `channel_vault_upload_url` (gros fichier : tu fais le PUT toi-même) |
+| Remettre à un connecteur (SharePoint, pièce jointe) un fichier qui contient des **secrets** (mots de passe, clés, accès) | **outil du plugin** `pulse_connector_transit` (`local_path`, `name` facultatif) — rend une référence `transit:…` à usage unique ; **jamais** `pulse_vault_write` ni `vault:` pour ces fichiers |
 | Montrer un fichier ou un document dans la conversation | **outil du plugin** `pulse_publish_artifact` — `kind: "file"` + `path` pour un fichier déjà écrit au coffre ; en secours, **outil MCP** `channel_artifact_publish`. Republier le même `artifact_id` crée une nouvelle version |
 | Montrer un film (animation générée) | **outil du plugin** `pulse_publish_artifact` — `kind: "motion"` + `path` pour une page HTML déjà écrite au coffre |
 | Montrer un ARTEFACT DYNAMIQUE (tableau de bord vivant : disponibilité de sites, latence, indicateurs d'une API publique, chiffres que tu calcules) | **outil du plugin** `pulse_publish_artifact` — `kind: "dashboard"` + `path` d'un `.json` écrit au coffre ; en secours, **outil MCP** `channel_artifact_publish`. Tes propres points : **outil MCP** `channel_dashboard_push` (`channel_dashboard_data` pour les relire) |
@@ -310,7 +311,9 @@ contenu de fichier, seulement des références :
 
 - `vault:<chemin>` — un fichier du coffre du canal : ceux que
   `connector_mail_content` y dépose, et ceux que tu y écris toi-même ;
-- `message:<id>` — une pièce jointe **déjà envoyée** dans la conversation.
+- `message:<id>` — une pièce jointe **déjà envoyée** dans la conversation ;
+- `transit:<…>` — un fichier remis par `pulse_connector_transit` (voir plus bas),
+  sans passer par le coffre.
 
 Trois règles, chacune un refus si elle est enfreinte :
 
@@ -327,6 +330,27 @@ Trois règles, chacune un refus si elle est enfreinte :
 Un fichier que tu FABRIQUES suit la même voie : écris-le dans le coffre avec
 `pulse_vault_write` (outil du plugin — pas un outil MCP), puis désigne-le par la
 `reference` qu'il te rend (`vault:<ce chemin>`).
+
+**Fichier qui contient des secrets — JAMAIS le coffre.** Mots de passe, clés,
+codes d'accès, identifiants : le coffre est persistant, versionné (un fichier
+remplacé reste archivé) et téléchargeable par **tous** les membres du canal. Ni
+`pulse_vault_write`, ni `channel_vault_write`, ni `vault:`. À la place :
+
+1. écris le fichier sur ton disque (ex. `/opt/data/cache/scratch/acces.xlsx`) ;
+2. appelle `pulse_connector_transit` avec son `local_path` — **jamais son
+   contenu en argument** : l'aperçu des appels d'outils affiché dans le fil cite
+   le début des arguments ;
+3. passe la `reference` rendue (`transit:<…>`) en `source` de
+   `connector_files_write` (`action: "upload"`) ou dans `attachments`
+   (`mail.draft`, `mail.send`, `calendar.write`).
+
+La référence est à **usage unique**, valable **une heure** et dans **cette
+conversation** seulement ; le fichier n'est ni listé ni versionné, il est effacé
+après la remise. Une remise ratée ? Rappelle `pulse_connector_transit` (lien
+neuf), ne te rabats jamais sur le coffre. Pour un simple **texte** vers
+SharePoint, `connector_files_write` accepte aussi `content` + `name` (voir
+plus bas) — mais un texte en argument s'affiche dans le fil : pour des secrets,
+passe par un fichier et le transit. Supprime ensuite ta copie locale.
 
 ### Agenda et tâches personnelles
 
@@ -392,8 +416,11 @@ simplement dans la conversation.
   retoucher.
 - **Aller dans un site sans dépendre de la recherche** : `sites` → `drives` →
   `list` avec `driveId` (+ `path` pour un sous-dossier).
-- **`connector_files_write`** : `upload` (`source` = `vault:<chemin>` ou
-  `message:<id>`, jamais d'octets ; 100 Mo), `createFolder`, `move`
+- **`connector_files_write`** : `upload` — soit `source` = `vault:<chemin>`,
+  `message:<id>` ou `transit:<…>` (jamais d'octets ; 100 Mo), soit `content`
+  (texte UTF-8, 1 000 000 caractères au plus) + `name`, rien n'étant alors rangé
+  chez Pulse (`source` et `content` sont exclusifs). Fichier de secrets :
+  `transit:` via `pulse_connector_transit`, jamais `vault:` ; `createFolder`, `move`
   (`targetItemId` ou `targetPath`, dans le MÊME espace que l'élément : OneDrive ↔
   site est refusé), `rename`. `conflict: "fail"` par défaut : ne passe `replace`
   ou `rename` qu'à la demande de l'humain.

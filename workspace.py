@@ -94,7 +94,10 @@ VAULT_WRITE_DESCRIPTION = (
     "pulse_publish_artifact avec kind='file' et le meme `path`. Le canal est celui "
     "de la conversation en cours : tu ne le passes pas. Le resultat donne "
     "`reference` (`vault:<chemin>`), utilisable comme piece jointe de "
-    "pulse_request_approval ou d'un connecteur."
+    "pulse_request_approval ou d'un connecteur. JAMAIS pour un fichier qui contient "
+    "des secrets (mots de passe, cles, acces) : le coffre est persistant et lisible "
+    "par tous les membres du canal — pour le remettre a un connecteur, utilise "
+    "pulse_connector_transit."
 )
 
 VAULT_READ_DESCRIPTION = (

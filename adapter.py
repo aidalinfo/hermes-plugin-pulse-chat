@@ -116,6 +116,20 @@ from .connectors import (
     connector_url,
     parse_connector_error,
 )
+from .transit import (
+    MAX_TRANSIT_FILE_BYTES,
+    TRANSIT_DESCRIPTION,
+    TRANSIT_SCHEMA,
+    TRANSIT_TOOL_NAME,
+    TransitError,
+    build_transit_payload,
+    error_code as transit_error_code,
+    parse_transit_grant,
+    transit_name_for,
+    transit_refused,
+    transit_result,
+    transit_url,
+)
 from .knowledge import (
     KNOWLEDGE_FEATURE,
     KNOWLEDGE_HINT,
@@ -2213,6 +2227,59 @@ class PulseChatAdapter(BasePlatformAdapter):
             # Disque plein, droits : rien n'a ete annonce, le .part est parti.
             return read_refused("not_sent", f"Ecriture locale impossible : {exc}")
 
+    def _transit_for_tool(self, chat_id: str, args: Dict[str, Any]) -> str:
+        """Lien de transit puis PUT EN FLUX du fichier local (bloquant).
+
+        Deux destinataires, deux regimes : le POST va a l'APP (Bearer + session,
+        via ``_http_detailed``) ; le PUT va au lien PRESIGNE (``_put_presigned``,
+        sans aucun de nos en-tetes), avec la taille et le ``Content-Type`` que
+        l'app a signes.
+        """
+        raw_local = args.get("local_path")
+        if not isinstance(raw_local, str) or not raw_local.strip():
+            return transit_refused("invalid_request", "`local_path` est obligatoire")
+        try:
+            real, size = resolve_local_file(raw_local)
+            # Nom du chemin DONNE, pas du ``realpath`` : un lien `acces.xlsx` vers
+            # un fichier temporaire garde le nom que l'agent a choisi.
+            name = transit_name_for(raw_local.strip(), args.get("name"))
+        except (WorkspaceToolError, TransitError) as exc:
+            return transit_refused(exc.code, exc.message)
+        if size > MAX_TRANSIT_FILE_BYTES:
+            return transit_refused(
+                "transit_too_large", f"{size} octets : le transit accepte au plus {MAX_TRANSIT_FILE_BYTES} octets"
+            )
+        status, body = self._http_detailed(
+            "POST",
+            transit_url(self.base_url),
+            body=json.dumps(
+                build_transit_payload(chat_id, name, size, content_type_for(name))
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        if not 200 <= status < 300:
+            return transit_refused(*transit_error_code(status, body))
+        try:
+            url, content_type, reference, expires_after = parse_transit_grant(body)
+        except TransitError as exc:
+            return transit_refused(exc.code, exc.message)
+        put_status = self._put_presigned(url, pathlib.Path(real), size, content_type)
+        if not 200 <= put_status < 300:
+            logger.warning("Pulse Chat: depot de transit refuse (HTTP %s)", put_status)
+            return transit_refused(
+                "upload_rejected" if put_status else "not_sent",
+                f"Depot refuse par le stockage (HTTP {put_status})" if put_status else "Stockage injoignable",
+            )
+        return transit_result(reference, name, size, expires_after)
+
+    async def tool_connector_transit(self, chat_id: str, args: Dict[str, Any]) -> str:
+        """Corps de ``pulse_connector_transit`` — rend TOUJOURS une chaine JSON.
+
+        Le canal est ``chat_id`` (contexte de session) : la reference n'est
+        valable que dans la conversation ou l'agent se trouve.
+        """
+        return await asyncio.to_thread(self._transit_for_tool, chat_id, args)
+
     async def tool_publish_artifact(self, chat_id: str, args: Dict[str, Any]) -> str:
         """Corps de ``pulse_publish_artifact`` — rend TOUJOURS une chaine JSON.
 
@@ -3227,13 +3294,22 @@ class PulseChatAdapter(BasePlatformAdapter):
             return status, None
 
     @staticmethod
-    def _put_presigned(url: str, archive: pathlib.Path, size: int) -> int:
-        """PUT de l'archive EN FLUX vers le lien signe. Statut, ``0`` si echec reseau."""
+    def _put_presigned(
+        url: str, archive: pathlib.Path, size: int, content_type: Optional[str] = None
+    ) -> int:
+        """PUT d'un fichier EN FLUX vers un lien signe. Statut, ``0`` si echec reseau.
+
+        AUCUN en-tete de l'app (Bearer, session) : le lien presigne porte seul
+        son autorisation, et le stockage objet n'a pas a voir nos jetons.
+        """
         with archive.open("rb") as handle:
             request = urllib.request.Request(
                 url,
                 data=handle,
-                headers={"Content-Type": memory_export_relay.CONTENT_TYPE, "Content-Length": str(size)},
+                headers={
+                    "Content-Type": content_type or memory_export_relay.CONTENT_TYPE,
+                    "Content-Length": str(size),
+                },
                 method="PUT",
             )
             try:
@@ -3242,7 +3318,7 @@ class PulseChatAdapter(BasePlatformAdapter):
             except urllib.error.HTTPError as exc:
                 return int(exc.code)
             except Exception as exc:
-                logger.warning("Pulse Chat: export de memoire — depot en echec (%s)", type(exc).__name__)
+                logger.warning("Pulse Chat: depot presigne en echec (%s)", type(exc).__name__)
                 return 0
 
     def _build_memory_archive(self, profile: str, parts: List[str], workdir: pathlib.Path):
@@ -3861,6 +3937,24 @@ async def _pulse_vault_read(args: Dict[str, Any], **_kwargs: Any) -> str:
     return out
 
 
+async def _pulse_connector_transit(args: Dict[str, Any], **_kwargs: Any) -> str:
+    """Handler de ``pulse_connector_transit``. Les refus du chemin commun sont
+    re-rendus avec les conseils du transit : ceux du coffre enverraient le
+    modele vers pulse_vault_write, precisement ce qu'il ne doit pas faire."""
+    out = await _run_workspace_tool("tool_connector_transit", args)
+    try:
+        parsed = json.loads(out)
+    except (TypeError, ValueError):
+        return transit_refused("not_sent", "Reponse illisible")
+    if parsed.get("status") == "refused" and parsed.get("code") in (
+        "no_channel",
+        "not_connected",
+        "not_sent",
+    ):
+        return transit_refused(parsed["code"], str(parsed.get("message") or ""))
+    return out
+
+
 async def _pulse_publish_artifact(args: Dict[str, Any], **_kwargs: Any) -> str:
     """Handler de ``pulse_publish_artifact``."""
     return await _run_workspace_tool("tool_publish_artifact", args)
@@ -4034,6 +4128,7 @@ def _register_workspace_tools(ctx) -> None:
         (VAULT_WRITE_TOOL_NAME, VAULT_WRITE_SCHEMA, _pulse_vault_write, VAULT_WRITE_DESCRIPTION, "🗄️"),
         (VAULT_READ_TOOL_NAME, VAULT_READ_SCHEMA, _pulse_vault_read, VAULT_READ_DESCRIPTION, "📥"),
         (PUBLISH_TOOL_NAME, PUBLISH_SCHEMA, _pulse_publish_artifact, PUBLISH_DESCRIPTION, "📎"),
+        (TRANSIT_TOOL_NAME, TRANSIT_SCHEMA, _pulse_connector_transit, TRANSIT_DESCRIPTION, "🔐"),
     ):
         try:
             registered = ctx.register_tool(
@@ -4605,7 +4700,12 @@ def register(ctx):
             "channel_artifact_publish instead. To get a file FROM the vault "
             "onto your disk (zip, pdf, any binary), call pulse_vault_read with "
             "its path: it returns local_path and sha256, never the bytes; "
-            "channel_vault_read only gives a binary's metadata.\n\n"
+            "channel_vault_read only gives a binary's metadata. A file holding "
+            "SECRETS (passwords, keys, access codes) NEVER goes to the vault "
+            "(pulse_vault_write, vault:): to hand it to a connector (SharePoint "
+            "upload, email attachment), write it to disk and call "
+            "pulse_connector_transit with its local_path — never its content — "
+            "then pass the transit: reference it returns.\n\n"
             # Hermes n'annonce jamais un skill de plugin au modele : sans ce
             # paragraphe, un agent a qui l'on demande « un resume a ecouter »
             # ecrirait un long message, ou le lirait en note vocale.
