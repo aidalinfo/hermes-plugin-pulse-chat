@@ -130,9 +130,20 @@ CONNECTOR_ERROR_HINTS: Dict[str, str] = {
         "conversation. Demander a l'humain de l'activer (icone prise du champ "
         "de saisie) ; inutile de reessayer avant."
     ),
+    # Une LECTURE se propose dans le fil (carte « Connecter » de
+    # `connector_propose`) : renvoyer l'humain a ses reglages pour ca lui
+    # faisait chercher un ecran au lieu de cliquer. Les effets de bord, eux,
+    # n'ont pas de preset et restent un geste delibere dans les reglages.
     "connector_no_grant": (
-        "Aucune delegation active ne couvre cette action. Demander a l'utilisateur "
-        "d'en accorder une depuis ses reglages, puis reessayer."
+        "Aucune delegation active ne couvre cette action. Pour une LECTURE "
+        "(courriels, agenda, fichiers, To Do, reunions Teams, GitHub) : appeler "
+        "`connector_propose` avec la `capability` refusee et le `channel` de la "
+        "conversation en cours ; une carte « Connecter » s'affiche dans le fil. "
+        "Dire a l'humain de cliquer sur Connecter pour te donner acces, puis "
+        "attendre son prochain message ; ne jamais annoncer que c'est connecte. "
+        "Pour une action a effet de bord (envoyer un courriel, ecrire dans "
+        "l'agenda...), pas de carte (`no_preset_for_capability`) : demander a "
+        "l'humain de l'accorder depuis ses reglages. Inutile de reessayer avant."
     ),
     "connector_grant_ambiguous": (
         "Plusieurs comptes conviennent ; `options` les donne avec leur "

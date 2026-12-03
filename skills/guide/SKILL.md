@@ -1,6 +1,6 @@
 ---
 name: guide
-description: Se servir de Pulse Chat depuis un agent Hermes — lire un canal (channels_list pour apprendre les slugs, channel_context pour le fil, channel_members pour qui est là, channel_artifact et le coffre), le plan de travail plan_* (dépendances comprises), écrire au coffre et publier un fichier (pulse_vault_write + pulse_publish_artifact du plugin, ou en secours channel_vault_upload_url + channel_artifact_publish du MCP), récupérer un fichier du coffre sur le disque (pulse_vault_read), les connecteurs délégués connector_*, routine_deliver, le piège plan_* contre tasks_*, et quoi faire d'un refus (emitter_ambiguous, agent_credential_required, channel_not_served…). À charger dès qu'un canal Pulse Chat demande de retrouver ce qui s'est dit, d'agir sur un compte tiers, de tenir un plan de tâches, de déposer, récupérer ou montrer un fichier, ou de répondre à une routine.
+description: Se servir de Pulse Chat depuis un agent Hermes — lire un canal (channels_list pour apprendre les slugs, channel_context pour le fil, channel_members pour qui est là, channel_artifact et le coffre), le plan de travail plan_* (dépendances comprises), écrire au coffre et publier un fichier (pulse_vault_write + pulse_publish_artifact du plugin, ou en secours channel_vault_upload_url + channel_artifact_publish du MCP), récupérer un fichier du coffre sur le disque (pulse_vault_read), les connecteurs délégués connector_* et proposer d'en connecter un (connector_propose), routine_deliver, le piège plan_* contre tasks_*, et quoi faire d'un refus (emitter_ambiguous, agent_credential_required, channel_not_served…). À charger dès qu'un canal Pulse Chat demande de retrouver ce qui s'est dit, d'agir sur un compte tiers, de tenir un plan de tâches, de déposer, récupérer ou montrer un fichier, ou de répondre à une routine.
 ---
 
 > Enregistré par le plugin sous le nom `pulse-chat:guide` (`register_skill`,
@@ -219,12 +219,44 @@ même celles que personne ne t'a prêtées. C'est voulu — un outil que tu ne v
 est un outil que tu ne peux pas réclamer — mais cela veut dire qu'**un outil
 visible n'est pas un outil disponible**.
 
-- Une liste vide est une RÉPONSE, pas une panne : rapporte-la (« rien ne m'est
-  prêté dans cette conversation, voici ce qu'il faudrait m'accorder »).
-- Une délégation peut exister sans être allumée dans CE canal : c'est un
-  interrupteur que l'humain bascule depuis l'icône prise de son champ de saisie.
+- Une liste vide est une RÉPONSE, pas une panne. S'il te manque une LECTURE,
+  propose-la (`connector_propose`, ci-dessous) au lieu d'expliquer à l'humain où
+  cliquer dans ses réglages.
+- Une délégation peut exister sans être allumée dans CE canal
+  (`connector_not_activated`) : c'est un interrupteur que l'humain bascule depuis
+  l'icône prise de son champ de saisie. Là, pas de carte : la délégation existe
+  déjà, il suffit de l'allumer.
 - Appelle-le aussi APRÈS un refus, pour dire à l'humain ce qui manque au lieu de
   deviner.
+
+## Proposer une connexion (`connector_propose`)
+
+`connector_propose` pose dans le fil une carte **« Connecter »**. L'humain clique,
+connecte son compte (Microsoft ou GitHub au besoin), et ce compte t'est délégué
+en **LECTURE seulement**, pour 90 jours, prêté d'office dans toutes tes
+conversations.
+
+- **Quand l'appeler** : un refus `connector_no_grant` sur une lecture ;
+  `connectors_available` qui ne liste pas la lecture dont tu as besoin ; un
+  humain qui te demande de « connecter » un compte (« connecte mon agenda
+  Outlook »). N'envoie jamais l'humain chercher l'icône prise ou ses réglages
+  pour ça : c'est la carte qui fait le travail.
+- **Comment** : `channel` (le slug de la conversation en cours, obligatoire),
+  puis `preset` OU `capability` (la capacité refusée, telle quelle). Presets :
+  `outlook` (courriels), `calendar` (agenda), `files` (OneDrive / SharePoint),
+  `tasks` (To Do), `meetings` (réunions Teams), `github`. `reason` (280
+  caractères au plus) dit à l'humain pourquoi ; `agent` ne sert qu'à lever une
+  ambiguïté entre agents du canal.
+- **Après l'appel** : dis « clique sur Connecter pour me donner accès » et
+  ATTENDS son prochain message. Jamais « c'est connecté » : tant qu'il n'a pas
+  cliqué, rien ne t'est prêté. Au message suivant, `connectors_available` te dit
+  si c'est fait.
+- **Refus** :
+  - `no_preset_for_capability` : la capacité a un effet de bord (`mail.send`,
+    écriture d'agenda…) et ne se propose pas en carte. Demande à l'humain de
+    l'accorder depuis ses réglages.
+  - `connector_not_configured` : l'instance n'a pas de client OAuth pour ce
+    fournisseur. Dis-le à l'humain ; inutile de réessayer.
 
 ## Les connecteurs, par intention
 
@@ -379,8 +411,8 @@ simplement dans la conversation.
     qui doit l'ouvrir avec SON compte ou s'y faire ajouter.
   - capacité absente de `connectors_available` : la case Fichiers n'est pas
     cochée, ou le compte n'a pas consenti les scopes fichiers (souvent un accord
-    administrateur du tenant). Demande « l'accès aux fichiers », pas une
-    reconnexion à l'aveugle.
+    administrateur du tenant). Propose l'accès aux fichiers
+    (`connector_propose`, preset `files`), pas une reconnexion à l'aveugle.
 
 ### GitHub
 
@@ -643,8 +675,11 @@ est une information sur laquelle tu dois agir.
    ligne (`file_too_large` : `channel_vault_upload_url`). Corriger, jamais
    répéter à l'identique.
 2. **Demande à l'humain, puis attends** — délégation manquante
-   (`connector_no_grant`), outil non allumé dans ce canal
-   (`connector_not_activated`), accord du propriétaire requis
+   (`connector_no_grant` : pour une lecture, pose la carte avec
+   `connector_propose` et dis-lui de cliquer sur Connecter ; pour un effet de
+   bord, qu'il l'accorde depuis ses réglages), outil non allumé dans ce canal
+   (`connector_not_activated` : il l'allume depuis l'icône prise de son champ
+   de saisie), accord du propriétaire requis
    (`connector_approval_required`), compte à reconnecter
    (`connector_reauth_required`), plusieurs comptes possibles
    (`connector_grant_ambiguous`), dépôt hors périmètre (`connector_not_found`).

@@ -243,6 +243,24 @@ class TestParseConnectorError:
         assert "allume" in result["hint"]
         assert "CETTE" in result["hint"]
 
+    def test_une_delegation_manquante_se_propose_dans_le_fil(self):
+        # Le conseil renvoyait l'humain a ses reglages : l'agent ne posait pas la
+        # carte « Connecter » et faisait chercher un ecran a l'humain. Une
+        # LECTURE se propose ; seul un effet de bord passe encore par les
+        # reglages, et l'agent ne doit jamais croire le compte deja branche.
+        hint = parse_connector_error(403, {"data": {"code": "connector_no_grant"}})["hint"]
+        assert "connector_propose" in hint
+        assert "`capability`" in hint
+        assert "`channel`" in hint
+        assert "LECTURE" in hint
+        assert "Connecter" in hint
+        assert "attendre" in hint
+        assert "ne jamais annoncer que c'est connecte" in hint
+        assert "effet de bord" in hint
+        assert "reglages" in hint
+        # Deux gestes differents : accorder (carte) et allumer (icone prise).
+        assert "icone prise" not in hint
+
     def test_un_quota_ou_une_panne_est_retentable(self):
         assert parse_connector_error(429, {})["retryable"] is True
         assert parse_connector_error(502, {})["retryable"] is True
