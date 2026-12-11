@@ -19,6 +19,7 @@ hermes-plugin/pulse-chat/
 ├── credentials.py      # identifiants d'agent : relais du coffre « Passwords & Logins » d'Hermes
 ├── memory_export.py    # export de la mémoire (MEMORY.md, state.db, Hindsight) vers Pulse Chat
 ├── soul_export.py      # rendu du SOUL.md d'un profil à Pulse Chat (soul_export)
+├── skills_export.py    # export des skills propres d'un profil vers Pulse Chat (skills_export)
 ├── pilot_heartbeat.py  # battement de vie des cartes de pilotage (pur)
 ├── netguard.py         # garde-fous réseau : schémas, redirections, clair, journaux
 ├── skills/             # skills enregistrés (guide, interface, …)
@@ -892,6 +893,55 @@ soul.export  <- {profile, requestId}                     (connexion vérifiée s
   illisible (pas en UTF-8) ne reçoit rien de plus.
 - Une seule réponse par demande ; 403 et 404 sont définitifs.
 - **Aucun contenu au journal** : la demande, un code et le statut HTTP.
+
+### Export des skills propres (trame `skills.export`)
+
+À partir de la **1.32.0** (#992 de Pulse Chat). Capacité **facultative** : un
+Pulse qui ne l'envoie pas ne voit aucune différence. Pulse importe les skills
+PROPRES d'un agent Hermes source comme skills d'organisation (`import_hermes`),
+en deux temps : un inventaire sans contenu, puis le contenu des seuls skills
+choisis.
+
+```
+hello          -> capabilities.features: ["skills_export"]   (si `import hermes_constants` réussit)
+skills.export  <- {profile, requestId, mode: inventory|content, names?, provenances?}
+  -> POST /api/agent/skills-exports/<id>       inventaire {mode, provenanceKnown, total, skills: [{name, dir,
+                                               description, provenance, disabled, status, markdownBytes, fileCount,
+                                               totalBytes, digest, files: [{path, size, sha256}], excluded: [{path, reason}]}]}
+                                               ou contenu {mode, skills: [{name, digest, markdown,
+                                               files: [{path, contentBase64, sha256}]}], missing}
+  ou POST /api/agent/skills-exports/<id>/fail  {code: busy|build_failed|too_large}
+```
+
+- **Parcours** : `$HERMES_HOME/skills/` du profil de la trame, chaque dossier qui
+  contient un `SKILL.md` (6 niveaux au plus, dossiers cachés exclus). Un skill
+  imbriqué reste distinct. Les liens symboliques ne sont **jamais** suivis.
+- **Provenance** : `agent` seule par défaut ; `hub` et `bundled` (skills
+  génériques d'Hermes) sur demande explicite, lus dans `skills/.hub/lock.json`
+  et `skills/.bundled_manifest` (+ `.curator_suppressed`), par nom d'en-tête ou
+  de dossier. **Échec fermé** : manifeste des skills livrés absent ou verrou du
+  hub illisible ⇒ `provenanceKnown: false`, chaque skill `provenance_unknown`
+  (`provenance: null`), rien n'est exportable.
+- **En-tête** : `name: null` si le nom n'est pas conforme (`dir` le désigne),
+  `description: null` si le `SKILL.md` est suspect : rien d'un `SKILL.md`
+  suspect ne sort.
+- **Limites** (registre de Pulse) : `SKILL.md` de 64 Kio, 20 fichiers annexes,
+  5 Mio d'annexes. Un skill hors limite est `too_large` / `too_many_files` :
+  signalé, **jamais tronqué**, et son contenu n'est jamais envoyé. Une réponse
+  `content` porte 25 Mio de fichiers au plus (`too_large` au-delà : Pulse
+  redemande par lots plus petits).
+- **Filtre de secrets**, fichier par fichier, par motifs (utile, non
+  exhaustif ; Pulse refiltre). Un fichier écarté est signalé par son chemin et
+  un code, **jamais par un extrait** : `dotenv`, `credential_file`,
+  `private_key`, `token`, `secret_assignment`, `binary_unscanned` (binaire
+  autre qu'image ou PDF), `symlink`, `invalid_path`, `ignored` (`.git/`,
+  `__pycache__/`…), `unreadable`. Un `SKILL.md` suspect écarte le skill entier
+  (`secret_in_skill_md`).
+- Autres statuts : `ok`, `no_frontmatter`, `name_invalid` (hors
+  `^[a-z0-9-]{2,64}$`), `name_duplicate` (deux dossiers, même nom), `unreadable`.
+- Un export à la fois (`busy`). Une seule réponse par demande ; 403 et 404 sont
+  définitifs. **Aucun contenu ni nom de fichier au journal** : la demande, le
+  mode, un compte et le statut HTTP.
 
 ### Navigateur des agents (fournisseur `pulse`, `pulse_browser_handoff`)
 
