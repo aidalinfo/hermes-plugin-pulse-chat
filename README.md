@@ -18,6 +18,7 @@ hermes-plugin/pulse-chat/
 ├── knowledge.py        # pulse_knowledge_* : connaissance du client, Bot Factory (pur)
 ├── credentials.py      # identifiants d'agent : relais du coffre « Passwords & Logins » d'Hermes
 ├── memory_export.py    # export de la mémoire (MEMORY.md, state.db, Hindsight) vers Pulse Chat
+├── soul_export.py      # rendu du SOUL.md d'un profil à Pulse Chat (soul_export)
 ├── pilot_heartbeat.py  # battement de vie des cartes de pilotage (pur)
 ├── netguard.py         # garde-fous réseau : schémas, redirections, clair, journaux
 ├── skills/             # skills enregistrés (guide, interface, …)
@@ -867,6 +868,30 @@ Plus `manifest.json` à la racine : état de chaque partie (`included`, `absent`
 Version réellement chargée (`hermes plugins list`, ≥ 1.24.0), espace disque du
 dossier temporaire (l'archive y est construite en entier), joignabilité de
 l'API Hindsight depuis le bot.
+
+### Import du SOUL.md dans Pulse (trame `soul.export`)
+
+À partir de la **1.31.0** (Pulse Chat docs/11 § 11, #809 § 3.6 et #992).
+Capacité **facultative** : un Pulse qui ne l'envoie pas ne voit aucune
+différence. Dans « Prompt & règles », une personne qui administre l'agent
+importe le `SOUL.md` du bot, ou celui d'un **autre** profil Hermes de la même
+organisation (la trame part alors vers le bot qui sert ce profil-là). Pulse
+montre le diff et crée, à l'acceptation, une version de prompt **non active**.
+
+```
+hello        -> capabilities.features: ["soul_export"]   (si `import hermes_constants` réussit)
+soul.export  <- {profile, requestId}                     (connexion vérifiée seulement, côté Pulse)
+  -> POST /api/agent/soul-exports/<id>        {content}   ("" si SOUL.md absent ou vide)
+  ou POST /api/agent/soul-exports/<id>/fail   {code: too_large|unreadable}
+```
+
+- Lu dans le `HERMES_HOME` du profil de la trame ; un profil que ce bot ne sert
+  pas est ignoré.
+- **64 Kio au plus en octets UTF-8, jamais tronqué.** Pulse antérieur à la route
+  `/fail` (404) : un SOUL trop grand part tel quel (Pulse répond 413), un SOUL
+  illisible (pas en UTF-8) ne reçoit rien de plus.
+- Une seule réponse par demande ; 403 et 404 sont définitifs.
+- **Aucun contenu au journal** : la demande, un code et le statut HTTP.
 
 ### Navigateur des agents (fournisseur `pulse`, `pulse_browser_handoff`)
 

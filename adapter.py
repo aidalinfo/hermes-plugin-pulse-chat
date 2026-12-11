@@ -110,6 +110,7 @@ from . import browser as browser_provider
 from .capabilities import collect_capabilities
 from . import credentials as credentials_relay
 from . import memory_export as memory_export_relay
+from . import soul_export as soul_export_relay
 from .connectors import (
     ConnectorCapabilityError,
     build_connector_payload,
@@ -1044,6 +1045,16 @@ class PulseChatAdapter(BasePlatformAdapter):
                 features.append(memory_export_relay.MEMORY_EXPORT_FEATURE)
             capabilities["features"] = features
 
+        # Rendu du SOUL.md (``soul_export``, docs/11 § 11 de l'app, #992) :
+        # capacite FACULTATIVE, annoncee des que le HERMES_HOME d'Hermes est
+        # lisible. Un Pulse qui ne la connait pas l'ignore (liste blanche).
+        if soul_export_relay.soul_export_available():
+            capabilities = dict(capabilities or {})
+            features = [f for f in capabilities.get("features") or [] if isinstance(f, str)]
+            if soul_export_relay.SOUL_EXPORT_FEATURE not in features:
+                features.append(soul_export_relay.SOUL_EXPORT_FEATURE)
+            capabilities["features"] = features
+
         # Connaissance du client (Bot Factory) : annoncee SEULEMENT quand les
         # outils ont ete enregistres — Pulse sait alors dire « recherche
         # absente » a qui attend un bot qui connait son client (image du plugin
@@ -1198,6 +1209,9 @@ class PulseChatAdapter(BasePlatformAdapter):
                     # Export de la memoire : disque, SQLite et HTTP, longs —
                     # HORS de la boucle de reception, comme les identifiants.
                     self._spawn_credentials(self._handle_memory_export(data))
+                elif data.get("type") == "soul.export":
+                    # Lecture disque + POST HTTP : HORS de la boucle de reception.
+                    self._spawn_credentials(self._handle_soul_export(data))
                 elif data.get("type") == "browser.control":
                     # Resout la Future d'un outil ``pulse_browser_handoff`` qui
                     # attend dans un AUTRE fil — ou, si plus personne n'attend,
@@ -3398,6 +3412,59 @@ class PulseChatAdapter(BasePlatformAdapter):
             # plus en cours : elle a deja tranche, rien a declarer de plus.
             logger.warning("Pulse Chat: export de memoire %s — fin refusee (HTTP %s)", export_id, status)
         return None
+
+    # ── Rendu du SOUL.md (``soul_export``, docs/11 § 11 de l'app, #992) ──
+    #
+    # PUR TRANSPORT : ``soul_export.py`` lit, l'app garde la demande (15 min,
+    # reservee au demandeur) et ne stocke rien avant acceptation. UNE reponse
+    # par demande ; 403/404 sont definitifs. Aucun contenu au journal.
+
+    def _soul_export_url(self, request_id: str, suffix: str = "") -> str:
+        return "%s/api/agent/soul-exports/%s%s" % (
+            self.base_url.rstrip("/"),
+            urllib.parse.quote(request_id, safe=""),
+            suffix,
+        )
+
+    def _post_soul_export(self, request_id: str, suffix: str, payload: Dict[str, Any]) -> int:
+        status, _ = self._http_detailed(
+            "POST",
+            self._soul_export_url(request_id, suffix),
+            body=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        return status
+
+    async def _handle_soul_export(self, data: Dict[str, Any]) -> None:
+        request_id = str(data.get("requestId") or "")
+        profile = str(data.get("profile") or "")
+        if not request_id:
+            return
+        if profile not in self.profiles:
+            # Profil non servi par ce bot : rien a rendre (et rien a deviner).
+            logger.warning("Pulse Chat: soul.export %s ignore — profil non servi", request_id)
+            return
+        read = await asyncio.to_thread(soul_export_relay.read_profile_soul, profile)
+        if read.code is None:
+            status = await asyncio.to_thread(
+                self._post_soul_export, request_id, "", {"content": read.content or ""}
+            )
+            logger.info("Pulse Chat: soul.export %s — rendu (HTTP %s)", request_id, status)
+            return
+        status = await asyncio.to_thread(
+            self._post_soul_export, request_id, "/fail", {"code": read.code}
+        )
+        if (
+            status == 404
+            and read.code == soul_export_relay.FAIL_TOO_LARGE
+            and read.content is not None
+        ):
+            # Pulse anterieur a la route ``/fail`` : le contenu part tel quel,
+            # JAMAIS tronque — l'app le refuse en 413 et le dit a l'ecran.
+            status = await asyncio.to_thread(
+                self._post_soul_export, request_id, "", {"content": read.content}
+            )
+        logger.info("Pulse Chat: soul.export %s — %s (HTTP %s)", request_id, read.code, status)
 
     async def _handle_browser_control(self, data: Dict[str, Any]) -> None:
         """Trame ``browser.control`` : reveille l'outil qui attend, ou RELANCE l'agent.
