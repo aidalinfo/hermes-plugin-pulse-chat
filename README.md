@@ -1,3 +1,6 @@
+> **Dépôt archivé le 14/12/2026.** Ce plugin est maintenu dans le monorepo [`aidalinfo/PROJET-pulse-chat`](https://github.com/aidalinfo/PROJET-pulse-chat), répertoire `hermes-plugin/pulse-chat/`.
+> Versions suivantes (1.33.0 et plus) : releases `hermes-plugin-v*` de ce monorepo.
+
 # Plugin Hermes « pulse-chat »
 
 Adaptateur de plateforme [Hermes Agent](https://hermes-agent.nousresearch.com)
